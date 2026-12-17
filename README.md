@@ -5,7 +5,7 @@
 </p>
 
 <p>
-<a href="https://iclr.cc/"><img src="https://img.shields.io/badge/ICLR%202027-Poster-117a52.svg?style=for-the-badge" alt="ICLR 2027 Poster"></a>
+<a href="https://openreview.net/forum?id=XXce8BsDpV"><img src="https://img.shields.io/badge/ICLR%202027-Poster-117a52.svg?style=for-the-badge" alt="ICLR 2027 Poster (OpenReview)"></a>
 <a href="https://arxiv.org/abs/2605.22642"><img src="https://img.shields.io/badge/arXiv-2605.22642-b31b1b.svg?style=for-the-badge" alt="arXiv"></a>
 <a href="https://spreadsheet-rl.github.io/"><img src="https://img.shields.io/badge/Project%20Page-Spreadsheet--RL-2088FF.svg?style=for-the-badge" alt="Project Page"></a>
 <a href="https://huggingface.co/datasets/Spreadsheet-RL/Spreadsheet-RL"><img src="https://img.shields.io/badge/Dataset-Spreadsheet--RL-FFD21E.svg?style=for-the-badge" alt="Hugging Face Dataset"></a>
@@ -20,7 +20,7 @@ Spreadsheet-RL is a reinforcement learning framework for training LLM agents on 
 
 ## News
 
-- 🎉 2026-12-17: Spreadsheet-RL has been accepted to **ICLR 2027** (Poster)!
+- 🎉 2026-12-17: Spreadsheet-RL has been accepted to [**ICLR 2027** (Poster)](https://openreview.net/forum?id=XXce8BsDpV)!
 - 🚀 2026-08-01: Released the [Spreadsheet-RL-8B checkpoint](https://huggingface.co/Spreadsheet-RL/Spreadsheet-RL-8B), scaling SpreadsheetBench Pass@1 from 15.9% for the base model to 16.7% with the agent harness and full tool set, and to 22.3% after 35 RL steps.
 - 🔍 2026-07-30: Released the [Spreadsheet-RL data audit platform](audit/) for reviewing dataset tasks and workbooks.
 - ⚡ 2026-07-23: Updated and optimized the asynchronous reward and workbook recalculation endpoint implementation, improving concurrency, job persistence, cleanup, and failure recovery.
@@ -208,7 +208,7 @@ If you use Spreadsheet-RL, including its data, environment, model, or training c
   archivePrefix = {arXiv},
   primaryClass  = {cs.AI},
   doi           = {10.48550/arXiv.2605.22642},
-  url           = {https://arxiv.org/abs/2605.22642}
+  url           = {https://openreview.net/forum?id=XXce8BsDpV}
 }
 ```
 
@@ -226,7 +226,7 @@ Top-level Spreadsheet-RL release material is distributed under the [Creative Com
 ---
 
 <p>
-<a href="https://iclr.cc/"><img src="https://img.shields.io/badge/ICLR%202027-Poster-117a52.svg?style=for-the-badge" alt="ICLR 2027 Poster"></a>
+<a href="https://openreview.net/forum?id=XXce8BsDpV"><img src="https://img.shields.io/badge/ICLR%202027-Poster-117a52.svg?style=for-the-badge" alt="ICLR 2027 Poster (OpenReview)"></a>
 <a href="https://arxiv.org/abs/2605.22642"><img src="https://img.shields.io/badge/arXiv-2605.22642-b31b1b.svg?style=for-the-badge" alt="arXiv"></a>
 <a href="https://spreadsheet-rl.github.io/"><img src="https://img.shields.io/badge/Project%20Page-Spreadsheet--RL-2088FF.svg?style=for-the-badge" alt="Project Page"></a>
 <a href="https://huggingface.co/datasets/Spreadsheet-RL/Spreadsheet-RL"><img src="https://img.shields.io/badge/Dataset-Spreadsheet--RL-FFD21E.svg?style=for-the-badge" alt="Hugging Face Dataset"></a>
