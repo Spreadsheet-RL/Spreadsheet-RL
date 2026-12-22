@@ -256,6 +256,28 @@ def _enable_timeout_excel_fallback_kill() -> bool:
     return env_bool("REWARD_API_TIMEOUT_EXCEL_FALLBACK_KILL", default=False)
 
 
+EVAL_MODE_THREE_CHECK = "three_check"
+EVAL_MODE_VALUES_ONLY = "values_only"
+_VALID_EVAL_MODES = frozenset({EVAL_MODE_THREE_CHECK, EVAL_MODE_VALUES_ONLY})
+
+
+def _normalize_eval_mode(value: str | None) -> str:
+    if value is None:
+        return EVAL_MODE_THREE_CHECK
+    normalized = value.strip().lower().replace("-", "_")
+    if not normalized:
+        return EVAL_MODE_THREE_CHECK
+    if normalized in _VALID_EVAL_MODES:
+        return normalized
+    raise ValueError(
+        f"Unsupported evaluation mode {value!r}; expected {EVAL_MODE_THREE_CHECK!r} or {EVAL_MODE_VALUES_ONLY!r}"
+    )
+
+
+def _get_eval_mode() -> str:
+    return _normalize_eval_mode(os.environ.get("REWARD_API_EVAL_MODE"))
+
+
 def _get_max_running_jobs() -> int | None:
     value = os.environ.get("REWARD_API_MAX_RUNNING_JOBS")
     if value is None or not value.strip():

@@ -144,6 +144,11 @@ Path-valued variables expand `~` and environment variables (e.g. `%USERPROFILE%`
 - `REWARD_API_GT_CACHE_MAX_CELLS` (default: `500000`): total prepared ground-truth cell budget per evaluation
   process. Weighted LRU eviction keeps the cache under this limit, and a single entry larger than the budget is not
   cached. Set `0` to disable the prepared ground-truth cache.
+- `REWARD_API_EVAL_MODE` (default: `three_check`): cell-level answer comparison mode. `three_check` enforces all three
+  checks used by Spreadsheet-RL rewards: (1) normalized post-recalculation cell values, (2) formula presence wherever
+  the oracle cell holds a formula (without comparing formula text), and (3) RGB fill and font color matching (ignoring
+  non-scored styles such as bold, borders, font name, and font size). Set to `values_only` to run SpreadsheetBench's
+  official values-only evaluation.
 - `REWARD_API_GT_PREPARED_MAX_CELLS` (default: `500000`): if `answer_position` covers more cells than this,
   comparison switches to streaming mode and skips prepared GT caching.
 - `REWARD_API_KEEP_FILES` (default: `0`): keep uploaded workbooks on disk for debugging. Do not enable this in

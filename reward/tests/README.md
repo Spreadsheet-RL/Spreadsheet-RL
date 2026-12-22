@@ -19,3 +19,4 @@ Run from the `reward/` directory with `uv`:
 - `uv run python tests/10_submit_error_paths.py`
 - `uv run python tests/11_inflight_cache.py`
 - `uv run python tests/12_run_job_cancellation_requeue.py`
+- `uv run python tests/13_three_check_evaluator.py`

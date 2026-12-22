@@ -11,7 +11,15 @@ from pathlib import Path
 import openpyxl
 from openpyxl.utils.exceptions import InvalidFileException
 
-from .config import _get_gt_cache_max_cells, _get_gt_cache_size, _get_gt_prepared_max_cells
+from .config import (
+    EVAL_MODE_THREE_CHECK,
+    EVAL_MODE_VALUES_ONLY,
+    _get_eval_mode,
+    _get_gt_cache_max_cells,
+    _get_gt_cache_size,
+    _get_gt_prepared_max_cells,
+    _normalize_eval_mode,
+)
 from .inflight_cache import Inflight
 from .inflight_cache import InflightLruCache
 
@@ -96,6 +104,182 @@ _A1_RANGE_START_RE = re.compile(rf"^{_A1_CELL_RE}")
 _GROUPED_SCAN_MAX_CELLS = 100_000
 _GROUPED_SCAN_MIN_CELLS = 1_024
 _GROUPED_SCAN_MAX_EXPANSION = 4
+_HEX6_OR_8_RE = re.compile(r"^[0-9A-Fa-f]{6}(?:[0-9A-Fa-f]{2})?$")
+
+_FillColorSpec = tuple[str, str | None]
+_FontColorSpec = tuple[str, str | None]
+_CellExtraSpec = tuple[bool, _FillColorSpec, _FontColorSpec]
+
+_DEFAULT_FILL_SPEC: _FillColorSpec = ("none", None)
+_DEFAULT_FONT_SPEC: _FontColorSpec = ("default_black", None)
+_DEFAULT_CELL_EXTRA: _CellExtraSpec = (False, _DEFAULT_FILL_SPEC, _DEFAULT_FONT_SPEC)
+
+
+def _is_zero_tint(color: object | None) -> bool:
+    tint = getattr(color, "tint", 0.0)
+    if tint in (None, 0, 0.0):
+        return True
+    try:
+        return abs(float(tint)) < 1e-9
+    except (TypeError, ValueError):
+        return False
+
+
+def _cell_has_formula(cell: object | None) -> bool:
+    if cell is None:
+        return False
+    if getattr(cell, "data_type", None) == "f":
+        return True
+    value = getattr(cell, "value", None)
+    return isinstance(value, str) and value.startswith("=")
+
+
+def _extract_fill_spec(cell: object | None) -> _FillColorSpec:
+    if cell is None or not bool(getattr(cell, "has_style", False)):
+        return _DEFAULT_FILL_SPEC
+    fill = getattr(cell, "fill", None)
+    fill_type = getattr(fill, "fill_type", None)
+    if fill_type in (None, "", "none"):
+        return _DEFAULT_FILL_SPEC
+    fg = getattr(fill, "fgColor", None)
+    fg_type = getattr(fg, "type", None)
+    if fg_type == "rgb":
+        rgb = getattr(fg, "rgb", None)
+        if isinstance(rgb, str) and _HEX6_OR_8_RE.fullmatch(rgb):
+            return ("rgb", rgb[-6:].upper())
+        return _DEFAULT_FILL_SPEC
+    if fg_type == "theme" and getattr(fg, "theme", None) == 0 and _is_zero_tint(fg):
+        return ("white_non_rgb", None)
+    if fg_type == "indexed" and getattr(fg, "indexed", None) in (9, 64, 65):
+        return ("white_non_rgb", None)
+    return ("other", None)
+
+
+def _extract_font_spec(cell: object | None) -> _FontColorSpec:
+    if cell is None or not bool(getattr(cell, "has_style", False)):
+        return _DEFAULT_FONT_SPEC
+    font = getattr(cell, "font", None)
+    fc = getattr(font, "color", None)
+    if fc is None:
+        return _DEFAULT_FONT_SPEC
+    fc_type = getattr(fc, "type", None)
+    if fc_type in (None, "auto"):
+        return _DEFAULT_FONT_SPEC
+    if fc_type == "rgb":
+        rgb = getattr(fc, "rgb", None)
+        if isinstance(rgb, str) and _HEX6_OR_8_RE.fullmatch(rgb):
+            hex6 = rgb[-6:].upper()
+            if hex6 == "000000":
+                return _DEFAULT_FONT_SPEC
+            return ("rgb", hex6)
+        return _DEFAULT_FONT_SPEC
+    if fc_type == "theme":
+        theme = getattr(fc, "theme", None)
+        if theme == 1 and _is_zero_tint(fc):
+            return _DEFAULT_FONT_SPEC
+        if theme == 0 and _is_zero_tint(fc):
+            return ("white_non_rgb", None)
+        return ("other", None)
+    if fc_type == "indexed":
+        indexed = getattr(fc, "indexed", None)
+        if indexed in (8, 64):
+            return _DEFAULT_FONT_SPEC
+        if indexed == 9:
+            return ("white_non_rgb", None)
+        return ("other", None)
+    return ("other", None)
+
+
+def _extract_cell_extra(cell: object | None) -> _CellExtraSpec:
+    if cell is None:
+        return _DEFAULT_CELL_EXTRA
+    return (
+        _cell_has_formula(cell),
+        _extract_fill_spec(cell),
+        _extract_font_spec(cell),
+    )
+
+
+def _fill_mismatch_message(
+    coord: str,
+    gt_fill: _FillColorSpec,
+    proc_fill: _FillColorSpec,
+) -> str | None:
+    gt_kind, gt_rgb = gt_fill
+    proc_kind, proc_rgb = proc_fill
+    if gt_kind == "other":
+        return None
+    if gt_kind == "white_non_rgb":
+        if proc_kind == "rgb" and proc_rgb != "FFFFFF":
+            return f"Fill color mismatch at {coord}: expected unfilled/white cell, your workbook has #{proc_rgb}"
+        return None
+    if gt_kind == "none":
+        if proc_kind == "rgb" and proc_rgb != "FFFFFF":
+            return f"Fill color mismatch at {coord}: expected no fill, your workbook has #{proc_rgb}"
+        return None
+    assert gt_rgb is not None
+    if gt_rgb == "FFFFFF":
+        if proc_kind in ("none", "white_non_rgb") or (proc_kind == "rgb" and proc_rgb == "FFFFFF"):
+            return None
+        got = f"#{proc_rgb}" if proc_kind == "rgb" else "non-RGB fill"
+        return f"Fill color mismatch at {coord}: expected RGB #FFFFFF, your workbook has {got}"
+    if proc_kind == "rgb" and proc_rgb == gt_rgb:
+        return None
+    got = (
+        f"#{proc_rgb}"
+        if proc_kind == "rgb"
+        else ("none" if proc_kind == "none" else "non-RGB fill")
+    )
+    return f"Fill color mismatch at {coord}: expected RGB #{gt_rgb}, your workbook has {got}"
+
+
+def _font_mismatch_message(
+    coord: str,
+    gt_font: _FontColorSpec,
+    proc_font: _FontColorSpec,
+) -> str | None:
+    gt_kind, gt_rgb = gt_font
+    proc_kind, proc_rgb = proc_font
+    if gt_kind == "other":
+        return None
+    if gt_kind == "default_black":
+        if proc_kind == "rgb":
+            return f"Font color mismatch at {coord}: expected default/black font, your workbook has #{proc_rgb}"
+        return None
+    if gt_kind == "white_non_rgb":
+        if proc_kind == "rgb" and proc_rgb != "FFFFFF":
+            return f"Font color mismatch at {coord}: expected white font, your workbook has #{proc_rgb}"
+        return None
+    assert gt_rgb is not None
+    if gt_rgb == "FFFFFF" and proc_kind == "white_non_rgb":
+        return None
+    if proc_kind == "rgb" and proc_rgb == gt_rgb:
+        return None
+    got = (
+        f"#{proc_rgb}"
+        if proc_kind == "rgb"
+        else ("default/black" if proc_kind == "default_black" else "non-RGB color")
+    )
+    return f"Font color mismatch at {coord}: expected RGB #{gt_rgb}, your workbook has {got}"
+
+
+def _cell_extra_mismatch_message(
+    coord: str,
+    gt_extra: _CellExtraSpec,
+    *,
+    style_cell: object | None,
+    formula_cell: object | None = None,
+) -> str | None:
+    gt_has_formula, gt_fill, gt_font = gt_extra
+    if gt_has_formula and not _cell_has_formula(formula_cell):
+        return (
+            f"Formula mismatch at {coord}: reference cell holds a formula, "
+            "your workbook has a non-formula value"
+        )
+    fill_msg = _fill_mismatch_message(coord, gt_fill, _extract_fill_spec(style_cell))
+    if fill_msg is not None:
+        return fill_msg
+    return _font_mismatch_message(coord, gt_font, _extract_font_spec(style_cell))
 
 
 class AnswerPositionError(ValueError):
@@ -112,6 +296,8 @@ class _PreparedRange:
     max_row: int
     gt_missing: bool
     expected_rows: tuple[tuple[object | None, ...], ...]
+    expected_extra_rows: tuple[tuple[_CellExtraSpec, ...], ...] = ()
+    has_gt_formula: bool = False
 
 
 @dataclass(frozen=True)
@@ -184,6 +370,39 @@ def _extract_range_values(
     return tuple(rows)
 
 
+def _extract_range_extras(
+    worksheet,
+    *,
+    min_col: int,
+    min_row: int,
+    max_col: int,
+    max_row: int,
+) -> tuple[tuple[_CellExtraSpec, ...], ...]:
+    iter_rows = worksheet.iter_rows(
+        min_row=min_row,
+        max_row=max_row,
+        min_col=min_col,
+        max_col=max_col,
+        values_only=False,
+    )
+
+    expected_cols = max_col - min_col + 1
+    empty_row = (None,) * expected_cols
+    rows: list[tuple[_CellExtraSpec, ...]] = []
+    for _ in range(min_row, max_row + 1):
+        try:
+            row = next(iter_rows)
+        except StopIteration:
+            row = empty_row
+        rows.append(
+            tuple(
+                _extract_cell_extra(row[offset]) if offset < len(row) else _DEFAULT_CELL_EXTRA
+                for offset in range(expected_cols)
+            )
+        )
+    return tuple(rows)
+
+
 def _resolve_sheet_name(workbook, sheet_name: str) -> str | None:
     if sheet_name in workbook.sheetnames:
         return sheet_name
@@ -210,11 +429,18 @@ def _ground_truth_cache_key(gt_path: Path, answer_position: str) -> tuple[str, s
 
 def _prepare_ground_truth(gt_path: Path, answer_position: str) -> _GroundTruthCacheEntry:
     wb_gt = None
+    wb_gt_meta = None
     try:
         try:
             wb_gt = openpyxl.load_workbook(
                 filename=str(gt_path),
                 data_only=True,
+                read_only=True,
+                keep_links=False,
+            )
+            wb_gt_meta = openpyxl.load_workbook(
+                filename=str(gt_path),
+                data_only=False,
                 read_only=True,
                 keep_links=False,
             )
@@ -244,6 +470,11 @@ def _prepare_ground_truth(gt_path: Path, answer_position: str) -> _GroundTruthCa
         for sheet_name, cell_range in parsed_ranges:
             gt_sheet_name = _resolve_sheet_name(wb_gt, sheet_name)
             ws_gt = wb_gt[gt_sheet_name] if gt_sheet_name is not None else None
+            ws_gt_meta = (
+                wb_gt_meta[gt_sheet_name]
+                if gt_sheet_name is not None and gt_sheet_name in wb_gt_meta.sheetnames
+                else None
+            )
             max_row_hint = max(1, int(ws_gt.max_row or 1)) if ws_gt is not None else 1
             min_col, min_row, max_col, max_row = _cell_range_boundaries(
                 cell_range,
@@ -260,6 +491,7 @@ def _prepare_ground_truth(gt_path: Path, answer_position: str) -> _GroundTruthCa
                         max_row=max_row,
                         gt_missing=True,
                         expected_rows=(),
+                        expected_extra_rows=(),
                     )
                 )
                 continue
@@ -270,6 +502,22 @@ def _prepare_ground_truth(gt_path: Path, answer_position: str) -> _GroundTruthCa
                 min_row=min_row,
                 max_col=max_col,
                 max_row=max_row,
+            )
+            expected_extra_rows = (
+                _extract_range_extras(
+                    ws_gt_meta,
+                    min_col=min_col,
+                    min_row=min_row,
+                    max_col=max_col,
+                    max_row=max_row,
+                )
+                if ws_gt_meta is not None
+                else ()
+            )
+            has_gt_formula = any(
+                extra[0]
+                for extra_row in expected_extra_rows
+                for extra in extra_row
             )
             prepared_cell_count += (max_col - min_col + 1) * (max_row - min_row + 1)
             prepared_ranges.append(
@@ -282,6 +530,8 @@ def _prepare_ground_truth(gt_path: Path, answer_position: str) -> _GroundTruthCa
                     max_row=max_row,
                     gt_missing=False,
                     expected_rows=expected_rows,
+                    expected_extra_rows=expected_extra_rows,
+                    has_gt_formula=has_gt_formula,
                 )
             )
 
@@ -291,6 +541,11 @@ def _prepare_ground_truth(gt_path: Path, answer_position: str) -> _GroundTruthCa
             prepared_cell_count=prepared_cell_count,
         )
     finally:
+        if wb_gt_meta is not None:
+            try:
+                wb_gt_meta.close()
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(f"[eval] wb_gt_meta.close failed: {type(exc).__name__}: {exc}")
         if wb_gt is not None:
             try:
                 wb_gt.close()
@@ -633,14 +888,36 @@ def _plan_grouped_scans(
 def _compare_grouped_range_values(
     worksheet,
     indexed_ranges: list[tuple[int, _PreparedRange]],
+    *,
+    check_extras: bool = False,
+    formula_worksheet=None,
 ) -> tuple[str | None, dict[int, str | None]]:
     min_col, min_row, max_col, max_row, _ = _grouped_scan_bounds(indexed_ranges)
+    use_cell_objects = check_extras and any(
+        bool(item.expected_extra_rows) for _, item in indexed_ranges
+    )
+    need_formula_scan = (
+        use_cell_objects
+        and formula_worksheet is not None
+        and any(item.has_gt_formula for _, item in indexed_ranges)
+    )
     iter_rows = worksheet.iter_rows(
         min_row=min_row,
         max_row=max_row,
         min_col=min_col,
         max_col=max_col,
-        values_only=True,
+        values_only=not use_cell_objects,
+    )
+    iter_formula_rows = (
+        formula_worksheet.iter_rows(
+            min_row=min_row,
+            max_row=max_row,
+            min_col=min_col,
+            max_col=max_col,
+            values_only=False,
+        )
+        if need_formula_scan
+        else None
     )
     starts: dict[int, list[tuple[int, _PreparedRange]]] = {}
     stops: dict[int, list[int]] = {}
@@ -665,32 +942,65 @@ def _compare_grouped_range_values(
         for index, item in starts.get(row_idx, ()):
             active[index] = item
         row = next(iter_rows, ())
+        formula_row = next(iter_formula_rows, ()) if iter_formula_rows is not None else ()
         for index, item in active.items():
             if index in mismatches:
                 continue
             start = item.min_col - min_col
             expected_cols = item.max_col - item.min_col + 1
-            values = (
+            slice_items = (
                 tuple(row[start : start + expected_cols]) if start < len(row) else ()
             )
-            if len(values) < expected_cols:
-                values += (None,) * (expected_cols - len(values))
+            if len(slice_items) < expected_cols:
+                slice_items += (None,) * (expected_cols - len(slice_items))
+            formula_cells = (
+                tuple(formula_row[start : start + expected_cols])
+                if iter_formula_rows is not None and start < len(formula_row)
+                else ()
+            )
+            if iter_formula_rows is not None and len(formula_cells) < expected_cols:
+                formula_cells += (None,) * (expected_cols - len(formula_cells))
             expected_offset = row_idx - item.min_row
             expected_row = (
                 item.expected_rows[expected_offset]
                 if expected_offset < len(item.expected_rows)
                 else (None,) * expected_cols
             )
+            expected_extra_row = (
+                item.expected_extra_rows[expected_offset]
+                if use_cell_objects and expected_offset < len(item.expected_extra_rows)
+                else ()
+            )
             for offset in range(expected_cols):
                 v_gt = expected_row[offset] if offset < len(expected_row) else None
-                v_proc = values[offset]
-                if compare_cell_value(v_gt, v_proc):
-                    continue
+                raw_entry = slice_items[offset]
+                v_proc = getattr(raw_entry, "value", None) if use_cell_objects else raw_entry
                 coord = f"{col_num2name(item.min_col + offset)}{row_idx}"
-                mismatches[index] = (
-                    f"Value mismatch at {coord}: your workbook has {v_proc!r}"
-                )
-                break
+                if not compare_cell_value(v_gt, v_proc):
+                    mismatches[index] = (
+                        f"Value mismatch at {coord}: your workbook has {v_proc!r}"
+                    )
+                    break
+                if use_cell_objects and item.expected_extra_rows:
+                    gt_extra = (
+                        expected_extra_row[offset]
+                        if offset < len(expected_extra_row)
+                        else _DEFAULT_CELL_EXTRA
+                    )
+                    formula_cell = (
+                        formula_cells[offset]
+                        if iter_formula_rows is not None
+                        else None
+                    )
+                    extra_msg = _cell_extra_mismatch_message(
+                        coord,
+                        gt_extra,
+                        style_cell=raw_entry,
+                        formula_cell=formula_cell,
+                    )
+                    if extra_msg is not None:
+                        mismatches[index] = extra_msg
+                        break
 
         for index, item in active.items():
             if row_idx == item.max_row:
@@ -708,29 +1018,69 @@ def _compare_grouped_range_values(
     return None, {index: mismatches.get(index) for index, _ in indexed_ranges}
 
 
-def _range_mismatch_message(item: _PreparedRange, proc_rows) -> str | None:
+def _range_mismatch_message(
+    item: _PreparedRange,
+    proc_rows,
+    *,
+    proc_rows_are_cells: bool = False,
+    proc_formula_rows=None,
+) -> str | None:
     proc_iter = iter(proc_rows)
+    check_extras = proc_rows_are_cells and bool(item.expected_extra_rows)
+    proc_formula_iter = iter(proc_formula_rows) if proc_formula_rows is not None else None
     expected_cols = item.max_col - item.min_col + 1
     empty_row = (None,) * expected_cols
 
     for row_offset, row_idx in enumerate(range(item.min_row, item.max_row + 1)):
         expected_row = item.expected_rows[row_offset] if row_offset < len(item.expected_rows) else empty_row
         proc_row = next(proc_iter, empty_row)
+        expected_extra_row = (
+            item.expected_extra_rows[row_offset]
+            if check_extras and row_offset < len(item.expected_extra_rows)
+            else ()
+        )
+        proc_formula_row = (
+            next(proc_formula_iter, empty_row)
+            if proc_formula_iter is not None
+            else empty_row
+        )
 
         for offset in range(expected_cols):
             v_gt = expected_row[offset]
-            v_proc = proc_row[offset] if offset < len(proc_row) else None
-            if compare_cell_value(v_gt, v_proc):
-                continue
+            raw_entry = proc_row[offset] if offset < len(proc_row) else None
+            v_proc = getattr(raw_entry, "value", None) if proc_rows_are_cells else raw_entry
             col_idx = item.min_col + offset
             coord = f"{col_num2name(col_idx)}{row_idx}"
-            return f"Value mismatch at {coord}: your workbook has {v_proc!r}"
+            if not compare_cell_value(v_gt, v_proc):
+                return f"Value mismatch at {coord}: your workbook has {v_proc!r}"
+            if check_extras:
+                gt_extra = (
+                    expected_extra_row[offset]
+                    if offset < len(expected_extra_row)
+                    else _DEFAULT_CELL_EXTRA
+                )
+                formula_cell = (
+                    proc_formula_row[offset]
+                    if proc_formula_iter is not None and offset < len(proc_formula_row)
+                    else None
+                )
+                extra_msg = _cell_extra_mismatch_message(
+                    coord,
+                    gt_extra,
+                    style_cell=raw_entry,
+                    formula_cell=formula_cell,
+                )
+                if extra_msg is not None:
+                    return extra_msg
     return None
 
 
 def _compare_proc_with_prepared(
     prepared: _PreparedGroundTruth,
     wb_proc,
+    wb_proc_formula=None,
+    *,
+    check_extras: bool = False,
 ) -> tuple[bool, str]:
     proc_sheet_names = [
         _resolve_sheet_name(wb_proc, item.sheet_name)
@@ -763,18 +1113,45 @@ def _compare_proc_with_prepared(
         if index not in comparison_results:
             scan = scan_by_index[index]
             ws_proc = wb_proc[proc_sheet_name]
+            ws_proc_formula = (
+                wb_proc_formula[proc_sheet_name]
+                if wb_proc_formula is not None and proc_sheet_name in wb_proc_formula.sheetnames
+                else None
+            )
             if len(scan) == 1:
                 _, only_item = scan[0]
+                use_cells = check_extras and bool(only_item.expected_extra_rows)
                 proc_rows = ws_proc.iter_rows(
                     min_col=only_item.min_col,
                     min_row=only_item.min_row,
                     max_col=only_item.max_col,
                     max_row=only_item.max_row,
-                    values_only=True,
+                    values_only=not use_cells,
                 )
-                mismatch = _range_mismatch_message(item, proc_rows)
+                proc_formula_rows = (
+                    ws_proc_formula.iter_rows(
+                        min_col=only_item.min_col,
+                        min_row=only_item.min_row,
+                        max_col=only_item.max_col,
+                        max_row=only_item.max_row,
+                        values_only=False,
+                    )
+                    if use_cells and only_item.has_gt_formula and ws_proc_formula is not None
+                    else None
+                )
+                mismatch = _range_mismatch_message(
+                    item,
+                    proc_rows,
+                    proc_rows_are_cells=use_cells,
+                    proc_formula_rows=proc_formula_rows,
+                )
             else:
-                mismatch, scan_results = _compare_grouped_range_values(ws_proc, scan)
+                mismatch, scan_results = _compare_grouped_range_values(
+                    ws_proc,
+                    scan,
+                    check_extras=check_extras,
+                    formula_worksheet=ws_proc_formula,
+                )
                 if mismatch is not None:
                     return False, mismatch
                 comparison_results.update(scan_results)
@@ -787,9 +1164,18 @@ def _compare_proc_with_prepared(
     return True, ""
 
 
-def _compare_workbooks_streaming(gt_path: Path, proc_path: Path, answer_position: str) -> tuple[bool, str]:
+def _compare_workbooks_streaming(
+    gt_path: Path,
+    proc_path: Path,
+    answer_position: str,
+    *,
+    eval_mode: str = EVAL_MODE_THREE_CHECK,
+) -> tuple[bool, str]:
+    check_extras = eval_mode == EVAL_MODE_THREE_CHECK
     wb_gt = None
+    wb_gt_meta = None
     wb_proc = None
+    wb_proc_meta = None
     try:
         try:
             wb_gt = openpyxl.load_workbook(
@@ -798,6 +1184,13 @@ def _compare_workbooks_streaming(gt_path: Path, proc_path: Path, answer_position
                 read_only=True,
                 keep_links=False,
             )
+            if check_extras:
+                wb_gt_meta = openpyxl.load_workbook(
+                    filename=str(gt_path),
+                    data_only=False,
+                    read_only=True,
+                    keep_links=False,
+                )
         except (OSError, zipfile.BadZipFile, InvalidFileException) as exc:
             logger.warning(f"[eval] Failed to load ground truth workbook ({gt_path}): {type(exc).__name__}: {exc}")
             return False, "Failed to load ground truth workbook"
@@ -808,6 +1201,13 @@ def _compare_workbooks_streaming(gt_path: Path, proc_path: Path, answer_position
                 read_only=True,
                 keep_links=False,
             )
+            if check_extras:
+                wb_proc_meta = openpyxl.load_workbook(
+                    filename=str(proc_path),
+                    data_only=False,
+                    read_only=True,
+                    keep_links=False,
+                )
         except (OSError, zipfile.BadZipFile, InvalidFileException) as exc:
             logger.warning(f"[eval] Failed to load processed workbook ({proc_path}): {type(exc).__name__}: {exc}")
             return False, "Failed to load your processed workbook"
@@ -835,6 +1235,8 @@ def _compare_workbooks_streaming(gt_path: Path, proc_path: Path, answer_position
 
             ws_gt = wb_gt[gt_sheet_name]
             ws_proc = wb_proc[proc_sheet_name]
+            ws_gt_meta = wb_gt_meta[gt_sheet_name] if wb_gt_meta is not None else None
+            ws_proc_meta = wb_proc_meta[proc_sheet_name] if wb_proc_meta is not None else None
             max_row_hint = max(1, int(ws_gt.max_row or 1))
             if not _A1_COLUMN_RANGE_RE.fullmatch(cell_range):
                 max_row_hint = max(max_row_hint, int(ws_proc.max_row or 1))
@@ -856,6 +1258,28 @@ def _compare_workbooks_streaming(gt_path: Path, proc_path: Path, answer_position
                 max_col=max_col,
                 values_only=True,
             )
+            iter_gt_meta = (
+                ws_gt_meta.iter_rows(
+                    min_row=min_row,
+                    max_row=max_row,
+                    min_col=min_col,
+                    max_col=max_col,
+                    values_only=False,
+                )
+                if ws_gt_meta is not None
+                else None
+            )
+            iter_proc_meta = (
+                ws_proc_meta.iter_rows(
+                    min_row=min_row,
+                    max_row=max_row,
+                    min_col=min_col,
+                    max_col=max_col,
+                    values_only=False,
+                )
+                if ws_proc_meta is not None
+                else None
+            )
             expected_cols = max_col - min_col + 1
             empty_row = (None,) * expected_cols
 
@@ -868,32 +1292,52 @@ def _compare_workbooks_streaming(gt_path: Path, proc_path: Path, answer_position
                     proc_row = next(iter_proc)
                 except StopIteration:
                     proc_row = empty_row
+                gt_meta_row = next(iter_gt_meta, empty_row) if iter_gt_meta is not None else empty_row
+                proc_meta_row = next(iter_proc_meta, empty_row) if iter_proc_meta is not None else empty_row
 
                 for offset in range(expected_cols):
                     v_gt = gt_row[offset] if offset < len(gt_row) else None
                     v_proc = proc_row[offset] if offset < len(proc_row) else None
-                    if compare_cell_value(v_gt, v_proc):
-                        continue
                     col_idx = min_col + offset
                     coord = f"{col_num2name(col_idx)}{row_idx}"
-                    msg = f"Value mismatch at {coord}: your workbook has {v_proc!r}"
-                    return False, msg
+                    if not compare_cell_value(v_gt, v_proc):
+                        msg = f"Value mismatch at {coord}: your workbook has {v_proc!r}"
+                        return False, msg
+                    if check_extras:
+                        gt_cell = gt_meta_row[offset] if offset < len(gt_meta_row) else None
+                        proc_cell = proc_meta_row[offset] if offset < len(proc_meta_row) else None
+                        extra_msg = _cell_extra_mismatch_message(
+                            coord,
+                            _extract_cell_extra(gt_cell),
+                            style_cell=proc_cell,
+                            formula_cell=proc_cell,
+                        )
+                        if extra_msg is not None:
+                            return False, extra_msg
 
         return True, ""
     finally:
-        if wb_proc is not None:
-            try:
-                wb_proc.close()
-            except Exception as exc:  # noqa: BLE001
-                logger.warning(f"[eval] wb_proc.close failed: {type(exc).__name__}: {exc}")
-        if wb_gt is not None:
-            try:
-                wb_gt.close()
-            except Exception as exc:  # noqa: BLE001
-                logger.warning(f"[eval] wb_gt.close failed: {type(exc).__name__}: {exc}")
+        for wb_name, wb_obj in (
+            ("wb_proc_meta", wb_proc_meta),
+            ("wb_proc", wb_proc),
+            ("wb_gt_meta", wb_gt_meta),
+            ("wb_gt", wb_gt),
+        ):
+            if wb_obj is not None:
+                try:
+                    wb_obj.close()
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning(f"[eval] {wb_name}.close failed: {type(exc).__name__}: {exc}")
 
 
-def compare_workbooks(gt_file: str | Path, proc_file: str | Path, answer_position: str):
+def compare_workbooks(
+    gt_file: str | Path,
+    proc_file: str | Path,
+    answer_position: str,
+    *,
+    eval_mode: str | None = None,
+):
+    resolved_mode = _get_eval_mode() if eval_mode is None else _normalize_eval_mode(eval_mode)
     gt_path = Path(gt_file)
     proc_path = Path(proc_file)
 
@@ -907,7 +1351,12 @@ def compare_workbooks(gt_file: str | Path, proc_file: str | Path, answer_positio
     estimated_cells = _estimate_answer_position_cells(answer_position)
     max_prepared_cells = _get_gt_prepared_max_cells()
     if estimated_cells is not None and estimated_cells > max_prepared_cells:
-        return _compare_workbooks_streaming(gt_path, proc_path, answer_position)
+        return _compare_workbooks_streaming(
+            gt_path,
+            proc_path,
+            answer_position,
+            eval_mode=resolved_mode,
+        )
 
     gt_cache_entry = _get_or_prepare_ground_truth(gt_path, answer_position)
     if gt_cache_entry.error is not None:
@@ -915,7 +1364,12 @@ def compare_workbooks(gt_file: str | Path, proc_file: str | Path, answer_positio
     if gt_cache_entry.prepared is None:
         return False, "ground truth preparation failed"
 
+    check_extras = resolved_mode == EVAL_MODE_THREE_CHECK
+    need_formula_wb = check_extras and any(
+        item.has_gt_formula for item in gt_cache_entry.prepared.ranges
+    )
     wb_proc = None
+    wb_proc_formula = None
     try:
         try:
             wb_proc = openpyxl.load_workbook(
@@ -924,12 +1378,29 @@ def compare_workbooks(gt_file: str | Path, proc_file: str | Path, answer_positio
                 read_only=True,
                 keep_links=False,
             )
+            if need_formula_wb:
+                wb_proc_formula = openpyxl.load_workbook(
+                    filename=str(proc_path),
+                    data_only=False,
+                    read_only=True,
+                    keep_links=False,
+                )
         except (OSError, zipfile.BadZipFile, InvalidFileException) as exc:
             logger.warning(f"[eval] Failed to load processed workbook ({proc_path}): {type(exc).__name__}: {exc}")
             return False, "Failed to load your processed workbook"
 
-        return _compare_proc_with_prepared(gt_cache_entry.prepared, wb_proc)
+        return _compare_proc_with_prepared(
+            gt_cache_entry.prepared,
+            wb_proc,
+            wb_proc_formula=wb_proc_formula,
+            check_extras=check_extras,
+        )
     finally:
+        if wb_proc_formula is not None:
+            try:
+                wb_proc_formula.close()
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(f"[eval] wb_proc_formula.close failed: {type(exc).__name__}: {exc}")
         if wb_proc is not None:
             try:
                 wb_proc.close()
@@ -937,7 +1408,13 @@ def compare_workbooks(gt_file: str | Path, proc_file: str | Path, answer_positio
                 logger.warning(f"[eval] wb_proc.close failed: {type(exc).__name__}: {exc}")
 
 
-def compute_reward(gt_file: Path, proc_file: Path, answer_position: str) -> tuple[float, str]:
-    ok, msg = compare_workbooks(gt_file, proc_file, answer_position)
+def compute_reward(
+    gt_file: Path,
+    proc_file: Path,
+    answer_position: str,
+    *,
+    eval_mode: str | None = None,
+) -> tuple[float, str]:
+    ok, msg = compare_workbooks(gt_file, proc_file, answer_position, eval_mode=eval_mode)
     reward = 1.0 if ok else 0.0
     return reward, msg
