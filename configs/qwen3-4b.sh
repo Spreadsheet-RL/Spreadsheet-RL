@@ -3,7 +3,7 @@ set -euo pipefail
 set -x
 
 project_name='spreadsheet-rl'
-exp_name='qwen3-4b'
+exp_name=${EXP_NAME:-'qwen3-4b'}
 gen_tp=1
 sp_size=1
 ENGINE=vllm
@@ -35,6 +35,25 @@ export PYTHONPATH="${PROJECT_DIR}/verl${PYTHONPATH:+:${PYTHONPATH}}"
 : "${SPREADSHEET_RL_REWARD_URL:?Set SPREADSHEET_RL_REWARD_URL to the reward submit endpoint.}"
 : "${SPREADSHEET_RL_RECALC_URL:?Set SPREADSHEET_RL_RECALC_URL to the recalculation endpoint.}"
 
+SEED_OVERRIDES=()
+if [[ -n "${SEED:-}" ]]; then
+    if [[ ! "${SEED}" =~ ^[0-9]+$ ]]; then
+        echo "ERROR: SEED must be a non-negative integer, got: ${SEED}" >&2
+        exit 1
+    fi
+    export PYTHONHASHSEED="${SEED}"
+    export CUBLAS_WORKSPACE_CONFIG="${CUBLAS_WORKSPACE_CONFIG:-:4096:8}"
+    SEED_OVERRIDES=(
+        "data.seed=${SEED}"
+        "actor_rollout_ref.actor.data_loader_seed=${SEED}"
+        "actor_rollout_ref.actor.fsdp_config.seed=${SEED}"
+        "actor_rollout_ref.actor.fsdp_config.full_determinism=True"
+        "actor_rollout_ref.ref.fsdp_config.seed=${SEED}"
+        "actor_rollout_ref.ref.fsdp_config.full_determinism=True"
+        "actor_rollout_ref.rollout.seed=${SEED}"
+    )
+fi
+
 start_time=$(date +%Y%m%d)_$(date +%H%M%S)
 
 mkdir -p "${LOG_DIR}"
@@ -44,9 +63,10 @@ python3 -m verl.trainer.main_ppo \
     algorithm.adv_estimator=grpo \
     data.train_files="${TRAIN_FILE}" \
     data.val_files="${TEST_FILE}" \
-    data.train_batch_size=128 \
+    data.train_batch_size=64 \
     data.val_batch_size=1400 \
-    data.max_response_length=24576 \
+    data.max_prompt_length=4096 \
+    data.max_response_length=27648 \
     data.filter_overlong_prompts=True \
     data.truncation='error' \
     data.return_raw_chat=True \
@@ -56,9 +76,12 @@ python3 -m verl.trainer.main_ppo \
     actor_rollout_ref.model.use_fused_kernels=True \
     actor_rollout_ref.model.fused_kernel_options.impl_backend="triton" \
     +actor_rollout_ref.model.override_config.attn_implementation="flash_attention_3" \
-    actor_rollout_ref.actor.optim.lr=2e-6 \
-    actor_rollout_ref.actor.ppo_mini_batch_size=64 \
+    actor_rollout_ref.actor.optim.lr=1e-6 \
+    actor_rollout_ref.actor.optim.weight_decay=0.01 \
+    actor_rollout_ref.actor.optim.clip_grad=1.0 \
+    actor_rollout_ref.actor.ppo_mini_batch_size=32 \
     actor_rollout_ref.actor.ppo_micro_batch_size_per_gpu=2 \
+    actor_rollout_ref.actor.clip_ratio=0.2 \
     actor_rollout_ref.actor.use_kl_loss=True \
     actor_rollout_ref.actor.entropy_coeff=0 \
     actor_rollout_ref.actor.kl_loss_coef=0.001 \
@@ -89,8 +112,8 @@ python3 -m verl.trainer.main_ppo \
     actor_rollout_ref.rollout.log_prob_use_dynamic_bsz=True \
     actor_rollout_ref.rollout.tensor_model_parallel_size=${gen_tp} \
     actor_rollout_ref.rollout.gpu_memory_utilization=0.85 \
-    actor_rollout_ref.rollout.max_model_len=28672 \
-    actor_rollout_ref.rollout.n=8 \
+    actor_rollout_ref.rollout.max_model_len=31744 \
+    actor_rollout_ref.rollout.n=16 \
     actor_rollout_ref.rollout.top_k=20 \
     actor_rollout_ref.rollout.top_p=0.95 \
     actor_rollout_ref.rollout.temperature=0.6 \
@@ -100,7 +123,7 @@ python3 -m verl.trainer.main_ppo \
     actor_rollout_ref.rollout.val_kwargs.temperature=0.0 \
     actor_rollout_ref.rollout.val_kwargs.do_sample=False \
     actor_rollout_ref.rollout.enable_chunked_prefill=True \
-    actor_rollout_ref.rollout.max_num_batched_tokens=24576 \
+    actor_rollout_ref.rollout.max_num_batched_tokens=27648 \
     actor_rollout_ref.rollout.free_cache_engine=True \
     actor_rollout_ref.rollout.enforce_eager=False \
     actor_rollout_ref.rollout.enable_prefix_caching=False \
@@ -108,8 +131,11 @@ python3 -m verl.trainer.main_ppo \
     actor_rollout_ref.rollout.multi_turn.enable=True \
     actor_rollout_ref.rollout.multi_turn.tool_config_path="${TOOL_CONFIG_PATH}" \
     actor_rollout_ref.rollout.multi_turn.format=hermes \
-    actor_rollout_ref.rollout.multi_turn.max_user_turns=15 \
-    actor_rollout_ref.rollout.multi_turn.max_assistant_turns=15 \
+    actor_rollout_ref.rollout.multi_turn.max_user_turns=20 \
+    actor_rollout_ref.rollout.multi_turn.max_assistant_turns=20 \
+    actor_rollout_ref.rollout.multi_turn.max_parallel_calls=20 \
+    actor_rollout_ref.rollout.multi_turn.max_serial_calls=1 \
+    actor_rollout_ref.rollout.multi_turn.max_tool_response_length=8192 \
     actor_rollout_ref.rollout.agent.default_agent_loop=tool_agent \
     actor_rollout_ref.actor.ppo_max_token_len_per_gpu=32768 \
     actor_rollout_ref.rollout.log_prob_max_token_len_per_gpu=65536 \
@@ -128,6 +154,8 @@ python3 -m verl.trainer.main_ppo \
     trainer.rollout_data_dir="$PROJECT_DIR/rollout_data/${project_name}/${exp_name}" \
     trainer.validation_data_dir="$PROJECT_DIR/validation_data/${project_name}/${exp_name}" \
     trainer.val_before_train=True \
-    trainer.save_freq=5 \
-    trainer.test_freq=15 \
-    trainer.total_epochs=2 "$@" 2>&1 | tee "${LOG_DIR}/${exp_name}-${start_time}.log"
+    trainer.save_freq=10 \
+    trainer.test_freq=10 \
+    trainer.total_training_steps=60 \
+    "${SEED_OVERRIDES[@]}" \
+    "$@" 2>&1 | tee "${LOG_DIR}/${exp_name}-${start_time}.log"

@@ -94,24 +94,25 @@ def test_spreadsheet_rl_recalc_url_reaches_configs_and_tool_constructors():
         minimal_recalc = minimal_entries["verl.tools.recalculate.RecalculateAndReadTool"]
         assert OmegaConf.to_container(minimal_recalc.config, resolve=True)["recalc_url"] == _RECALC_URL
 
-        spreadsheet_entries = _load_tool_entries("spreadsheet_tools.yaml")
-        recalc_entries = {
-            class_name: spreadsheet_entries[class_name]
-            for class_name in _EXPECTED_TOOLS
-            if class_name in spreadsheet_entries
-        }
-        assert list(recalc_entries) == list(_EXPECTED_TOOLS)
+        for tool_cfg_name in ("spreadsheet_tools.yaml", "spreadsheet_tools_full.yaml"):
+            spreadsheet_entries = _load_tool_entries(tool_cfg_name)
+            recalc_entries = {
+                class_name: spreadsheet_entries[class_name]
+                for class_name in _EXPECTED_TOOLS
+                if class_name in spreadsheet_entries
+            }
+            assert list(recalc_entries) == list(_EXPECTED_TOOLS)
 
-        with patch("builtins.print"):
-            for class_name, tool_class in _EXPECTED_TOOLS.items():
-                entry = recalc_entries[class_name]
-                config = OmegaConf.to_container(entry.config, resolve=True)
-                assert isinstance(config, dict)
-                assert config["recalc_url"] == _RECALC_URL
+            with patch("builtins.print"):
+                for class_name, tool_class in _EXPECTED_TOOLS.items():
+                    entry = recalc_entries[class_name]
+                    config = OmegaConf.to_container(entry.config, resolve=True)
+                    assert isinstance(config, dict)
+                    assert config["recalc_url"] == _RECALC_URL
 
-                configured_tool = tool_class(config=config, tool_schema=_tool_schema(entry))
-                assert configured_tool.recalc_url == _RECALC_URL
+                    configured_tool = tool_class(config=config, tool_schema=_tool_schema(entry))
+                    assert configured_tool.recalc_url == _RECALC_URL
 
-                config.pop("recalc_url")
-                environment_tool = tool_class(config=config, tool_schema=_tool_schema(entry))
-                assert environment_tool.recalc_url == _RECALC_URL
+                    config.pop("recalc_url")
+                    environment_tool = tool_class(config=config, tool_schema=_tool_schema(entry))
+                    assert environment_tool.recalc_url == _RECALC_URL

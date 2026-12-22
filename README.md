@@ -9,6 +9,7 @@
 <a href="https://arxiv.org/abs/2605.22642"><img src="https://img.shields.io/badge/arXiv-2605.22642-b31b1b.svg?style=for-the-badge" alt="arXiv"></a>
 <a href="https://spreadsheet-rl.github.io/"><img src="https://img.shields.io/badge/Project%20Page-Spreadsheet--RL-2088FF.svg?style=for-the-badge" alt="Project Page"></a>
 <a href="https://huggingface.co/datasets/Spreadsheet-RL/Spreadsheet-RL"><img src="https://img.shields.io/badge/Dataset-Spreadsheet--RL-FFD21E.svg?style=for-the-badge" alt="Hugging Face Dataset"></a>
+<a href="https://huggingface.co/datasets/Spreadsheet-RL/Spreadsheet-RL-Verified"><img src="https://img.shields.io/badge/Dataset-Spreadsheet--RL--Verified-FFD21E.svg?style=for-the-badge" alt="Hugging Face Verified Dataset"></a>
 <a href="https://huggingface.co/Spreadsheet-RL/Spreadsheet-RL-4B"><img src="https://img.shields.io/badge/Model-Spreadsheet--RL--4B-FFD21E.svg?style=for-the-badge" alt="Hugging Face 4B Model"></a>
 <a href="https://huggingface.co/Spreadsheet-RL/Spreadsheet-RL-8B"><img src="https://img.shields.io/badge/Model-Spreadsheet--RL--8B-FFD21E.svg?style=for-the-badge" alt="Hugging Face 8B Model"></a>
 <a href="LICENSE"><img src="https://img.shields.io/badge/License-CC%20BY--SA%204.0-lightgrey.svg?style=for-the-badge" alt="License: CC BY-SA 4.0"></a>
@@ -20,8 +21,9 @@ Spreadsheet-RL is a reinforcement learning framework for training LLM agents on 
 
 ## News
 
+- 🎉 2026-12-22: Camera-ready release update: added the three-check workbook evaluator (`values`, `formula presence`, and `RGB fill/font colors`), updated the `Qwen3-4B` and `Qwen3-8B` training and tool configurations (`SEED` multi-seed support, `spreadsheet_tools.yaml` and `spreadsheet_tools_full.yaml`), and prepared the PII-screened, decontaminated, and oracle-verified [`Spreadsheet-RL-Verified`](https://huggingface.co/datasets/Spreadsheet-RL/Spreadsheet-RL-Verified) dataset.
 - 🎉 2026-12-17: Spreadsheet-RL has been accepted to [**ICLR 2027** (Poster)](https://openreview.net/forum?id=XXce8BsDpV)!
-- 🚀 2026-08-01: Released the [Spreadsheet-RL-8B checkpoint](https://huggingface.co/Spreadsheet-RL/Spreadsheet-RL-8B), scaling SpreadsheetBench Pass@1 from 15.9% for the base model to 16.7% with the agent harness and full tool set, and to 22.3% after 35 RL steps.
+- 🚀 2026-08-01: Released the [Spreadsheet-RL-8B checkpoint](https://huggingface.co/Spreadsheet-RL/Spreadsheet-RL-8B), scaling SpreadsheetBench Pass@1 from 15.9% for the base model to 16.8% with the agent harness and full tool set, and to 22.3% after 35 RL steps.
 - 🔍 2026-07-30: Released the [Spreadsheet-RL data audit platform](audit/) for reviewing dataset tasks and workbooks.
 - ⚡ 2026-07-23: Updated and optimized the asynchronous reward and workbook recalculation endpoint implementation, improving concurrency, job persistence, cleanup, and failure recovery.
 - 🧰 2026-07-14: Improved spreadsheet-native tool scaffolding with sheet discovery, resilient cell search, and more accurate formula filling.
@@ -36,9 +38,9 @@ Spreadsheet-RL is a reinforcement learning framework for training LLM agents on 
 This code release contains the training and evaluation stack used by the Spreadsheet-RL paper:
 
 - `audit/`: Cloudflare-based human-audit platform for reviewing dataset tasks and workbooks.
-- `configs/`: root-level training and tool configs.
-- `scripts/`: Slurm launcher for multi-node FSDP training.
-- `reward/`: async FastAPI reward service backed by Microsoft Excel recalculation.
+- `configs/`: root-level training configs (`qwen3-4b.sh`, `qwen3-8b.sh`) and tool configs (`spreadsheet_tools.yaml`, `spreadsheet_tools_full.yaml`, `minimal_tools.yaml`).
+- `scripts/`: Slurm launcher for multi-node FSDP training (`multinode_train_fsdp.slurm`).
+- `reward/`: async FastAPI reward service backed by Microsoft Excel recalculation and three-check workbook evaluation.
 - `sandbox/`: vendored SandboxFusion server plus the Apptainer definition used by rollouts.
 - `verl/`: forked `verl` trainer code with Spreadsheet-RL tool and reward integration.
 
@@ -106,7 +108,9 @@ uv run async-reward-api --platform windows --host 127.0.0.1 --port 5000 --worker
 above assumes a local proxy or tunnel; for direct LAN access, bind to
 `0.0.0.0` and restrict the Windows firewall.
 
-See [reward/README.md](reward/README.md) for deployment, concurrency, and diagnostics.
+By default (`REWARD_API_EVAL_MODE=three_check`), the reward service evaluates answer ranges using the three-check criterion: (1) cell values with type-aware numeric tolerance, (2) formula presence wherever the oracle cell contains a formula, and (3) explicit RGB fill and font color formatting. Set `REWARD_API_EVAL_MODE=values_only` to run official values-only `SpreadsheetBench` evaluation.
+
+See [reward/README.md](reward/README.md) for deployment, evaluation modes, concurrency, and diagnostics.
 
 Set the training-side endpoints:
 
@@ -117,41 +121,60 @@ export SPREADSHEET_RL_RECALC_URL="http://<reward-host>:5000/recalculate"
 
 ### Dataset
 
-The released dataset is hosted at [`Spreadsheet-RL/Spreadsheet-RL`](https://huggingface.co/datasets/Spreadsheet-RL/Spreadsheet-RL). It contains parser-specific parquet files plus a zipped workbook archive:
+Two Hugging Face dataset repositories are provided:
 
-| File | Rows | Meaning |
+- [`Spreadsheet-RL/Spreadsheet-RL-Verified`](https://huggingface.co/datasets/Spreadsheet-RL/Spreadsheet-RL-Verified) (**recommended**): workbook-level PII-screened, benchmark-decontaminated, deduplicated, and oracle-cache-verified release (`4,948` verified ExcelForum training tasks + `5,080` evaluation benchmark tasks = `10,028` tasks in `spreadsheets.zip`, plus `train_<parser>_difficulty.parquet` splits).
+- [`Spreadsheet-RL/Spreadsheet-RL`](https://huggingface.co/datasets/Spreadsheet-RL/Spreadsheet-RL): original training and evaluation release preserved for bit-level historical continuity (`5,925` training tasks + `5,080` evaluation benchmark tasks = `11,005` tasks).
+
+Both repositories share the same schema and split layout (`Spreadsheet-RL-Verified` row counts shown first):
+
+| File | Rows (`Verified` / `Original`) | Meaning |
 | --- | ---: | --- |
-| `train_hermes.parquet` | 5,925 | training split with Hermes tool-call formatting |
-| `train_qwen3_coder.parquet` | 5,925 | training split with Qwen3-Coder tool-call formatting |
+| `train_hermes.parquet` | 4,948 / 5,925 | training split with Hermes tool-call formatting |
+| `train_qwen3_coder.parquet` | 4,948 / 5,925 | training split with Qwen3-Coder tool-call formatting |
+| `train_hermes_difficulty.parquet` | 4,948 (`Verified`) | training split with Hermes formatting and single-rollout difficulty metadata |
+| `train_qwen3_coder_difficulty.parquet` | 4,948 (`Verified`) | training split with Qwen3-Coder formatting and single-rollout difficulty metadata |
 | `test_hermes.parquet` | 2,722 | SpreadsheetBench evaluation split with Hermes formatting |
 | `test_qwen3_coder.parquet` | 2,722 | SpreadsheetBench evaluation split with Qwen3-Coder formatting |
 | `test_2_hermes.parquet` | 297 | SpreadsheetBench-2 non-visual evaluation split with Hermes formatting |
 | `test_2_qwen3_coder.parquet` | 297 | SpreadsheetBench-2 non-visual evaluation split with Qwen3-Coder formatting |
-| `test_verified_hermes.parquet` | 400 | SpreadsheetBench-Verified evaluation split with Hermes formatting |
-| `test_verified_qwen3_coder.parquet` | 400 | SpreadsheetBench-Verified evaluation split with Qwen3-Coder formatting |
+| `test_verified_hermes.parquet` | 399 | SpreadsheetBench-Verified evaluation split with Hermes formatting |
+| `test_verified_qwen3_coder.parquet` | 399 | SpreadsheetBench-Verified evaluation split with Qwen3-Coder formatting |
 | `test_domain_hermes.parquet` | 1,662 | Domain-Spreadsheet evaluation split with Hermes formatting |
 | `test_domain_qwen3_coder.parquet` | 1,662 | Domain-Spreadsheet evaluation split with Qwen3-Coder formatting |
-| `spreadsheets.zip` | 11,006 tasks | workbook files and task metadata |
+| `spreadsheets.zip` | 10,028 / 11,005 tasks | workbook files and task metadata |
 
-Parquet filenames follow `train_<parser_type>.parquet`, `test_<parser_type>.parquet`, `test_2_<parser_type>.parquet`, `test_verified_<parser_type>.parquet`, and `test_domain_<parser_type>.parquet`. In the paper, `train` is the training split, `test` is SpreadsheetBench, `test_2` is the non-visual subset of SpreadsheetBench-2, `test_verified` is SpreadsheetBench-Verified, and `test_domain` is Domain-Spreadsheet. The parquet schema is `data_source`, `agent_name`, `prompt`, `ability`, `reward_model`, and `extra_info`.
+Parquet filenames follow `train_<parser_type>.parquet`, `test_<parser_type>.parquet`, `test_2_<parser_type>.parquet`, `test_verified_<parser_type>.parquet`, and `test_domain_<parser_type>.parquet`. In the paper, `train` is the training split, `test` is SpreadsheetBench (`2,722` valid tasks), `test_2` is the non-visual subset of SpreadsheetBench-2 (`297` tasks), `test_verified` is SpreadsheetBench-Verified (`399` tasks), and `test_domain` is Domain-Spreadsheet (`1,662` tasks total; `1,660` within the `4,096`-token prompt budget during evaluation). The parquet schema is `data_source`, `agent_name`, `prompt`, `ability`, `reward_model`, and `extra_info`.
 
-`spreadsheets.zip` expands to `excelforum/`, `spreadsheetbench/`, `spreadsheetbench_2/`, `spreadsheetbench_verified/`, and `domain/`. Each task directory contains `instruction.json`, `input.xlsx`, `output.xlsx`, and `target.xlsx`. The archive contains 5,925 ExcelForum training tasks, 2,722 SpreadsheetBench tasks, 297 SpreadsheetBench-2 non-visual tasks, 400 SpreadsheetBench-Verified tasks, and 1,662 Domain-Spreadsheet tasks. The SpreadsheetBench-2 subset contains 100 Debugging, 100 Financial_Model, and 97 Template tasks; Visualization tasks are excluded because they require VLM evaluation.
+`spreadsheets.zip` expands to `excelforum/`, `spreadsheetbench/`, `spreadsheetbench_2/`, `spreadsheetbench_verified/`, and `domain/`. Each task directory contains `instruction.json`, `input.xlsx`, `output.xlsx`, and `target.xlsx`. In `Spreadsheet-RL-Verified`, the archive contains 4,948 verified ExcelForum training tasks (filtered from the 5,925 tasks by removing 16 malformed records, 18 benchmark overlaps, 35 near-duplicate workbooks, and 908 tasks containing personal or confidential identifiers in task content), 2,722 SpreadsheetBench tasks, 297 SpreadsheetBench-2 non-visual tasks, 399 SpreadsheetBench-Verified tasks, and 1,662 Domain-Spreadsheet tasks. The SpreadsheetBench-2 subset contains 100 Debugging, 100 Financial_Model, and 97 Template tasks; Visualization tasks are excluded because they require VLM evaluation.
 
 The default Qwen3 4B launcher trains on `train_hermes.parquet` and validates on `test_hermes.parquet` from `SPREADSHEET_RL_DATA_ROOT`. For SpreadsheetBench-2 validation, set `TEST_FILE=test_2_hermes.parquet`; for SpreadsheetBench-Verified validation, set `TEST_FILE=test_verified_hermes.parquet`; for Domain-Spreadsheet validation, set `TEST_FILE=test_domain_hermes.parquet`. For Qwen3-Coder parser data, use the corresponding `*_qwen3_coder.parquet` files and set `actor_rollout_ref.rollout.multi_turn.format=qwen3_coder`.
 
-For Slurm, the launcher downloads and wires the released Hugging Face dataset on every node. Override the repo id only if you have mirrored the dataset:
+For Slurm, the launcher downloads and wires the Hugging Face dataset on every node. To use the PII-screened `Spreadsheet-RL-Verified` release (or a custom mirror), set:
 
 ```bash
-export SPREADSHEET_RL_HF_REPO_ID="Spreadsheet-RL/Spreadsheet-RL"
+export SPREADSHEET_RL_HF_REPO_ID="Spreadsheet-RL/Spreadsheet-RL-Verified"
 ```
 
 For manual runs, download the dataset under `data/`, unzip the workbook archive, and set `SPREADSHEET_RL_DATA_ROOT` if needed:
 
 ```bash
-hf download Spreadsheet-RL/Spreadsheet-RL --repo-type dataset --local-dir data
+hf download Spreadsheet-RL/Spreadsheet-RL-Verified --repo-type dataset --local-dir data
 unzip data/spreadsheets.zip -d data
 export SPREADSHEET_RL_DATA_ROOT="$PWD/data"
 ```
+
+### Data Provenance, Privacy Screening & Redistribution Terms
+
+1. **Training Split (`excelforum/`)**:
+   - **Provenance**: Constructed from public `[SOLVED]` spreadsheet Q&A threads posted on ExcelForum after January 1, 2024, respecting ExcelForum's `robots.txt`. **Raw crawled forum threads, post text, usernames, and raw user attachments are NOT redistributed**; each released sample consists of a rewritten task specification (`instruction.json`) and agent-reconstructed/verified `input.xlsx` and `target.xlsx` workbooks.
+   - **Benchmark Decontamination, Deduplication & PII Screening (`Spreadsheet-RL-Verified`)**: Screened against `SpreadsheetBench`, `SpreadsheetBench-Verified`, and `SpreadsheetBench-2` across exact workbook SHA-256 digests, distinctive cell-string/sheet-name overlap, and instruction word-3-gram Jaccard similarity, and deduplicated across near-duplicate forum uploads. Every workbook has non-task OOXML and binary metadata envelopes physically stripped or cleared (`xl/printerSettings/*.bin`, `xl/customProperty*.bin`, `docProps/custom.xml`, `docMetadata/*`, `customXml/*`, `docProps/core*.xml`, `docProps/app.xml`, `workbook.xml` `absPath`, comment/person author handles, print headers/footers, and `externalLinks` local/cloud relationship paths). Every task is then scanned across `instruction.json`, structural names (`sheet`, `table`, `tableColumn`, `definedName`), shared/inline cell strings, formula expressions, cached string values, comment bodies, hyperlinks, filters, and auxiliary XML/VML using **Microsoft Presidio** and **spaCy (`en_core_web_lg`)** named-entity recognition plus pattern recognizers for emails, external URLs, user/network filesystem paths, confidentiality banners, phones, street addresses, and SSN/payment-card/IBAN numbers; any task containing personal or confidential identifiers in task content is excluded outright rather than rewritten in place, preserving 100% unmutated Excel cell values, formulas, and cached oracle outputs on every retained sample.
+2. **Domain-Spreadsheet Benchmark (`domain/`)**:
+   - Author-constructed from certification-aligned professional concepts (CPA, CFA, FRM, CPIM, SHRM/CCP, CCIM) and synthetic workflow templates. It uses **zero forum attachments** and contains no personal or confidential data.
+3. **Upstream Evaluation Benchmarks (`spreadsheetbench/`, `spreadsheetbench_2/`, `spreadsheetbench_verified/`)**:
+   - Repackaged with Excel-recalculated cached values and parser-specific Parquet prompts from [SpreadsheetBench](https://github.com/RUCKBReasoning/SpreadsheetBench) and [SpreadsheetBench-v2](https://huggingface.co/datasets/KAKA22/SpreadsheetBench-v2) (`CC BY-SA 4.0`). Please cite the original SpreadsheetBench authors alongside Spreadsheet-RL when reporting results on these splits.
+4. **Stewardship, Research Scope & Takedown Contact**:
+   - Released under **CC BY-SA 4.0** for academic and open research on spreadsheet agents, maintained by the UIUC research team independently of corporate co-author employers. For takedown or correction requests regarding any item, please open an issue on [GitHub](https://github.com/Spreadsheet-RL/Spreadsheet-RL/issues) or email `banghao2@illinois.edu`.
 
 ## Training
 
@@ -161,13 +184,27 @@ Before submitting the Slurm job, edit [scripts/multinode_train_fsdp.slurm](scrip
 - Set module names and system library paths if your cluster differs.
 - Set `SANDBOX_FUSION_SIF` if the image is not in the default search path.
 - Export `SPREADSHEET_RL_REWARD_URL` and `SPREADSHEET_RL_RECALC_URL`.
-- Optionally override `SPREADSHEET_RL_HF_REPO_ID` if you use a dataset mirror instead of `Spreadsheet-RL/Spreadsheet-RL`.
+- Optionally set `SPREADSHEET_RL_HF_REPO_ID="Spreadsheet-RL/Spreadsheet-RL-Verified"` (defaults to `Spreadsheet-RL/Spreadsheet-RL`).
 
-Run the default Qwen3 4B config:
+Provided training configurations:
 
-```bash
-sbatch scripts/multinode_train_fsdp.slurm configs/qwen3-4b.sh
-```
+- **Qwen3-4B training (default 8-tool set `configs/tool/spreadsheet_tools.yaml`)**:
+  ```bash
+  sbatch scripts/multinode_train_fsdp.slurm configs/qwen3-4b.sh
+  ```
+- **Qwen3-8B training (`Qwen/Qwen3-8B`, default 8-tool set `configs/tool/spreadsheet_tools.yaml`)**:
+  ```bash
+  sbatch scripts/multinode_train_fsdp.slurm configs/qwen3-8b.sh
+  ```
+- **Full 12-tool scaffolding (`configs/tool/spreadsheet_tools_full.yaml`)**:
+  ```bash
+  TOOL_CONFIG_PATH=configs/tool/spreadsheet_tools_full.yaml sbatch scripts/multinode_train_fsdp.slurm configs/qwen3-4b.sh
+  ```
+- **Minimal 2-tool ablation (`code_interpreter` + `recalculate_and_read`)**:
+  ```bash
+  TOOL_CONFIG_PATH=configs/tool/minimal_tools.yaml sbatch scripts/multinode_train_fsdp.slurm configs/qwen3-4b.sh
+  ```
+- **Multi-seed deterministic runs**: pass `SEED=<int>` (e.g., `SEED=42 sbatch ...`) to set deterministic data, data-loader, FSDP, and rollout sampling seeds.
 
 The launcher creates a per-job run directory, downloads the dataset, starts Ray and SandboxFusion on all nodes, sets `SPREADSHEET_RL_DATA_ROOT`, and launches training on the head node. By default the Qwen3 4B config uses `MODEL_REPO_ID` or `Qwen/Qwen3-4B-Thinking-2507` as the model path; set `MODEL_PATH` to a shared local model directory when running on clusters without model-download access from every node.
 
@@ -189,7 +226,10 @@ export SPREADSHEET_RL_WORKSPACES_DIR='/shared/spreadsheet_rl_workspaces/${SLURM_
 - `SPREADSHEET_RL_REWARD_TIMEOUT_S`: total reward request timeout.
 - `SPREADSHEET_RL_REWARD_MAX_CONCURRENT`: cap on concurrent reward requests.
 - `SPREADSHEET_RL_RECALC_URL`: recalculation endpoint used by spreadsheet tools.
-- `SPREADSHEET_RL_HF_REPO_ID`: Hugging Face dataset repo id for the Slurm launcher; defaults to `Spreadsheet-RL/Spreadsheet-RL`.
+- `REWARD_API_EVAL_MODE`: reward service evaluation criterion (`three_check` by default for values + formula presence + RGB fill/font colors; `values_only` for values-only SpreadsheetBench evaluation).
+- `TOOL_CONFIG_PATH`: tool configuration YAML override (`configs/tool/spreadsheet_tools.yaml`, `configs/tool/spreadsheet_tools_full.yaml`, or `configs/tool/minimal_tools.yaml`).
+- `SEED`: optional integer seed override applied to `data.seed`, `actor_rollout_ref.actor.data_loader_seed`, `actor_rollout_ref.{actor,ref}.fsdp_config.{seed,full_determinism}`, and `actor_rollout_ref.rollout.seed` in the training launcher scripts.
+- `SPREADSHEET_RL_HF_REPO_ID`: Hugging Face dataset repo id for the Slurm launcher (e.g. `Spreadsheet-RL/Spreadsheet-RL-Verified`; defaults to `Spreadsheet-RL/Spreadsheet-RL`).
 - `SPREADSHEET_RL_CONFIG`: default config script used by the Slurm launcher when no positional config is passed.
 - `SPREADSHEET_RL_PREFETCH_MODEL`, `SPREADSHEET_RL_MODEL_REPO_ID`, `SPREADSHEET_RL_USE_PREFETCHED_MODEL`: optional model prefetch controls for the Slurm launcher.
 - `SPREADSHEET_RL_WORKSPACES_DIR`, `SPREADSHEET_RL_RUN_DIR`, `SPREADSHEET_RL_HF_LOCAL_DIR_BASE`, `SPREADSHEET_RL_MODEL_LOCAL_DIR_BASE`: optional Slurm runtime path overrides.
@@ -230,6 +270,7 @@ Top-level Spreadsheet-RL release material is distributed under the [Creative Com
 <a href="https://arxiv.org/abs/2605.22642"><img src="https://img.shields.io/badge/arXiv-2605.22642-b31b1b.svg?style=for-the-badge" alt="arXiv"></a>
 <a href="https://spreadsheet-rl.github.io/"><img src="https://img.shields.io/badge/Project%20Page-Spreadsheet--RL-2088FF.svg?style=for-the-badge" alt="Project Page"></a>
 <a href="https://huggingface.co/datasets/Spreadsheet-RL/Spreadsheet-RL"><img src="https://img.shields.io/badge/Dataset-Spreadsheet--RL-FFD21E.svg?style=for-the-badge" alt="Hugging Face Dataset"></a>
+<a href="https://huggingface.co/datasets/Spreadsheet-RL/Spreadsheet-RL-Verified"><img src="https://img.shields.io/badge/Dataset-Spreadsheet--RL--Verified-FFD21E.svg?style=for-the-badge" alt="Hugging Face Verified Dataset"></a>
 <a href="https://huggingface.co/Spreadsheet-RL/Spreadsheet-RL-4B"><img src="https://img.shields.io/badge/Model-Spreadsheet--RL--4B-FFD21E.svg?style=for-the-badge" alt="Hugging Face 4B Model"></a>
 <a href="https://huggingface.co/Spreadsheet-RL/Spreadsheet-RL-8B"><img src="https://img.shields.io/badge/Model-Spreadsheet--RL--8B-FFD21E.svg?style=for-the-badge" alt="Hugging Face 8B Model"></a>
 <a href="LICENSE"><img src="https://img.shields.io/badge/License-CC%20BY--SA%204.0-lightgrey.svg?style=for-the-badge" alt="License: CC BY-SA 4.0"></a>

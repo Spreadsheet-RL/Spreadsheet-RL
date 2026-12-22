@@ -125,12 +125,12 @@ def _tool_schema(name: str = "code_interpreter") -> OpenAIFunctionToolSchema:
     )
 
 
-def _spreadsheet_tool_schemas() -> list[OpenAIFunctionToolSchema]:
+def _spreadsheet_tool_schemas(filename: str = "spreadsheet_tools_full.yaml") -> list[OpenAIFunctionToolSchema]:
     config_path = next(
         path
         for path in (
-            Path(__file__).parents[3] / "configs/tool/spreadsheet_tools.yaml",
-            Path(__file__).parents[4] / "configs/tool/spreadsheet_tools.yaml",
+            Path(__file__).parents[3] / f"configs/tool/{filename}",
+            Path(__file__).parents[4] / f"configs/tool/{filename}",
         )
         if path.is_file()
     )
@@ -179,6 +179,9 @@ def test_spreadsheet_tool_schema_preserves_items_unions_and_enums():
     ]
     workbook_schemas = {name: schema for name, schema in schemas.items() if name != "code_interpreter"}
     assert len(workbook_schemas) == 11
+    default_schemas = {schema.function.name: schema for schema in _spreadsheet_tool_schemas("spreadsheet_tools.yaml")}
+    assert len(default_schemas) == 8
+    assert "code_interpreter" in default_schemas and len(default_schemas) - 1 == 7
     assert all(schema.function.parameters.properties["path"].type == "string" for schema in workbook_schemas.values())
     assert "path" not in schemas["code_interpreter"].function.parameters.properties
     for name in (

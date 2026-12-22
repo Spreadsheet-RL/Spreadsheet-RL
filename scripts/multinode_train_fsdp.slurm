@@ -527,12 +527,12 @@ data_dir="${hf_local_dir}"
 if [[ -d "${data_dir}/data" ]] && compgen -G "${data_dir}/data/*.parquet" >/dev/null; then
     data_dir="${data_dir}/data"
 fi
-if [[ -f "${data_dir}/spreadsheets.zip" ]] && [[ ! -d "${data_dir}/excelforum" && ! -d "${data_dir}/spreadsheetbench" && ! -d "${data_dir}/domain" ]]; then
+if [[ -f "${data_dir}/spreadsheets.zip" ]] && [[ ! -d "${data_dir}/excelforum" && ! -d "${data_dir}/spreadsheetbench" && ! -d "${data_dir}/spreadsheetbench_2" && ! -d "${data_dir}/spreadsheetbench_verified" && ! -d "${data_dir}/domain" ]]; then
     if ! command -v unzip >/dev/null 2>&1; then
         echo "[node:${node_name}] ERROR: unzip not found but spreadsheets.zip exists." >&2
         exit 1
     fi
-    rm -rf "${data_dir}/excelforum" "${data_dir}/spreadsheetbench" "${data_dir}/domain"
+    rm -rf "${data_dir}/excelforum" "${data_dir}/spreadsheetbench" "${data_dir}/spreadsheetbench_2" "${data_dir}/spreadsheetbench_verified" "${data_dir}/domain"
     unzip -q "${data_dir}/spreadsheets.zip" -d "${data_dir}"
 fi
 
@@ -595,7 +595,7 @@ for parquet in "${data_dir}"/*.parquet; do
         ln -sfn "${parquet}" "${RUN_DIR}/data/$(basename "${parquet}")"
     fi
 done
-for d in excelforum spreadsheetbench domain; do
+for d in excelforum spreadsheetbench spreadsheetbench_2 spreadsheetbench_verified domain; do
     if [[ -d "${data_dir}/${d}" ]]; then
         ln -sfn "${data_dir}/${d}" "${RUN_DIR}/data/${d}"
     fi
