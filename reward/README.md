@@ -151,6 +151,11 @@ Path-valued variables expand `~` and environment variables (e.g. `%USERPROFILE%`
   official values-only evaluation.
 - `REWARD_API_GT_PREPARED_MAX_CELLS` (default: `500000`): if `answer_position` covers more cells than this,
   comparison switches to streaming mode and skips prepared GT caching.
+- `REWARD_API_RECALC_VOLATILE_GT` (default: `1`): when a reference `target.xlsx` workbook contains volatile date/time
+  formulas (`TODAY()` or `NOW()`), recalculate an isolated temporary copy in Excel before grading (cached per local
+  calendar date for `TODAY()`, without modifying `target.xlsx` on disk) so candidate and reference values stay
+  consistent across evaluation dates. Set to `0` to always grade against the static cached values stored in
+  `target.xlsx`.
 - `REWARD_API_KEEP_FILES` (default: `0`): keep uploaded workbooks on disk for debugging. Do not enable this in
   production without separate retention cleanup: TTL cleanup removes expired database rows but intentionally
   leaves their workbook files behind.

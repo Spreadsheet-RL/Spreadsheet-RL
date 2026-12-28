@@ -8,7 +8,7 @@ import sys
 import time
 from pathlib import Path
 
-from .eval import compute_reward
+from .eval import _current_local_date_iso, compute_reward, has_volatile_datetime_formula
 from .excel_com import FatalExcelSessionError, configure_excel_app, recalc_and_save_workbook
 from .messages import format_exception as _format_exception
 from .messages import public_worker_message as _public_worker_message
@@ -157,8 +157,8 @@ def main(argv: list[str] | None = None) -> int:
             try:
                 proc_file = Path(str(req["proc_file"]))
 
-                session.recalc_and_save(proc_file)
                 if req_type == "recalc":
+                    session.recalc_and_save(proc_file)
                     _send(
                         {
                             "type": "result",
@@ -172,7 +172,21 @@ def main(argv: list[str] | None = None) -> int:
 
                 gt_file = Path(str(req["gt_file"]))
                 answer_position = str(req["answer_position"])
-                reward, msg = compute_reward(gt_file, proc_file, answer_position)
+                gt_is_volatile = has_volatile_datetime_formula(gt_file)
+                reward = 0.0
+                msg = ""
+                for attempt in range(2):
+                    eval_date = _current_local_date_iso()
+                    session.recalc_and_save(proc_file)
+                    reward, msg = compute_reward(
+                        gt_file,
+                        proc_file,
+                        answer_position,
+                        recalc_fn=session.recalc_and_save if gt_is_volatile else None,
+                        eval_date=eval_date,
+                    )
+                    if attempt == 1 or not gt_is_volatile or _current_local_date_iso() == eval_date:
+                        break
                 public_msg = _public_worker_message(msg, fallback="")
                 _send(
                     {

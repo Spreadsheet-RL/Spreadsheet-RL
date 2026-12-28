@@ -228,6 +228,10 @@ def _get_gt_prepared_max_cells() -> int:
     return env_int("REWARD_API_GT_PREPARED_MAX_CELLS", 500000, lo=1000, hi=10_000_000)
 
 
+def _recalc_volatile_gt() -> bool:
+    return env_bool("REWARD_API_RECALC_VOLATILE_GT", default=True)
+
+
 def _get_max_upload_bytes() -> int | None:
     value = os.environ.get("REWARD_API_MAX_UPLOAD_BYTES")
     if value is None or not value.strip():

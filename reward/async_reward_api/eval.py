@@ -1,12 +1,19 @@
 from __future__ import annotations
 
+import contextlib
 import datetime
 import logging
 import math
+import os
 import re
+import shutil
+import tempfile
+import time
+import xml.etree.ElementTree as ET
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Callable
 
 import openpyxl
 from openpyxl.utils.exceptions import InvalidFileException
@@ -19,6 +26,7 @@ from .config import (
     _get_gt_cache_size,
     _get_gt_prepared_max_cells,
     _normalize_eval_mode,
+    _recalc_volatile_gt,
 )
 from .inflight_cache import Inflight
 from .inflight_cache import InflightLruCache
@@ -310,10 +318,24 @@ class _GroundTruthCacheEntry:
     prepared: _PreparedGroundTruth | None
     error: str | None
     prepared_cell_count: int = 0
+    cacheable: bool = True
 
+
+_VOLATILE_NONE = ""
+_VOLATILE_TODAY = "today"
+_VOLATILE_NOW = "now"
+_VOLATILE_XML_HINT_RE = re.compile(rb"today|now", re.IGNORECASE)
+_FORMULA_LITERAL_OR_SHEET_RE = re.compile(r'"(?:""|[^"])*"|\'(?:\'\'|[^\'])*\'(?=\s*!)')
+_VOLATILE_DATETIME_FN_RE = re.compile(
+    r"(?<![A-Za-z0-9_.])(?:_xlfn\.)?(TODAY|NOW)\s*\(\s*\)",
+    re.IGNORECASE,
+)
+_VOLATILE_FORMULA_LOCAL_TAGS = frozenset(
+    {"f", "definedName", "calculatedColumnFormula", "totalsRowFormula"}
+)
 
 _GT_INFLIGHT_WAIT_S = 30.0
-_GT_LRU_CACHE: InflightLruCache[tuple[str, str, int, int], _GroundTruthCacheEntry] = InflightLruCache(
+_GT_LRU_CACHE: InflightLruCache[tuple[object, ...], _GroundTruthCacheEntry] = InflightLruCache(
     max_size_getter=_get_gt_cache_size,
     inflight_wait_s_getter=lambda: _GT_INFLIGHT_WAIT_S,
     max_weight_getter=_get_gt_cache_max_cells,
@@ -322,6 +344,90 @@ _GT_LRU_CACHE: InflightLruCache[tuple[str, str, int, int], _GroundTruthCacheEntr
 _GT_CACHE_LOCK = _GT_LRU_CACHE.lock
 _GT_CACHE = _GT_LRU_CACHE.cache
 _GT_INFLIGHT = _GT_LRU_CACHE.inflight
+
+_GT_VOLATILE_LRU_CACHE: InflightLruCache[tuple[str, int, int], str] = InflightLruCache(
+    max_size_getter=lambda: 0 if _get_gt_cache_size() <= 0 else max(256, _get_gt_cache_size() * 4),
+    inflight_wait_s_getter=lambda: _GT_INFLIGHT_WAIT_S,
+)
+
+
+def _current_local_date_iso() -> str:
+    return datetime.date.today().isoformat()
+
+
+def _scan_xlsx_datetime_volatility(gt_path: Path) -> str:
+    found_today = False
+    try:
+        with zipfile.ZipFile(gt_path, "r") as zf:
+            for name in zf.namelist():
+                nl = name.lower()
+                if not (
+                    (nl.startswith(("xl/worksheets/", "xl/tables/")) or nl == "xl/workbook.xml")
+                    and nl.endswith(".xml")
+                ):
+                    continue
+                raw = zf.read(name)
+                if not raw.startswith((b"\xff\xfe", b"\xfe\xff")) and _VOLATILE_XML_HINT_RE.search(raw) is None:
+                    continue
+                root = ET.fromstring(raw)
+                for el in root.iter():
+                    tag = el.tag
+                    local_tag = tag.rsplit("}", 1)[-1] if "}" in tag else tag
+                    if local_tag not in _VOLATILE_FORMULA_LOCAL_TAGS:
+                        continue
+                    formula_text = el.text
+                    if not formula_text:
+                        continue
+                    scrubbed = _FORMULA_LITERAL_OR_SHEET_RE.sub(" ", formula_text)
+                    for match in _VOLATILE_DATETIME_FN_RE.finditer(scrubbed):
+                        if match.group(1).upper() == "NOW":
+                            return _VOLATILE_NOW
+                        found_today = True
+    except (OSError, zipfile.BadZipFile, ET.ParseError):
+        return _VOLATILE_NONE
+    return _VOLATILE_TODAY if found_today else _VOLATILE_NONE
+
+
+def _detect_gt_datetime_volatility(gt_path: Path) -> str:
+    try:
+        stat = gt_path.stat()
+        resolved = str(gt_path.resolve())
+    except OSError:
+        return _VOLATILE_NONE
+    vkey = (resolved, int(stat.st_mtime_ns), int(stat.st_size))
+    return _GT_VOLATILE_LRU_CACHE.get_or_compute(
+        vkey,
+        lambda: _scan_xlsx_datetime_volatility(gt_path),
+    )
+
+
+def has_volatile_datetime_formula(gt_file: str | Path) -> bool:
+    if not _recalc_volatile_gt():
+        return False
+    return bool(_detect_gt_datetime_volatility(Path(gt_file)))
+
+
+@contextlib.contextmanager
+def _recalculated_gt_copy(gt_path: Path, recalc_fn: Callable[[Path], None]):
+    tmp_dir = Path(tempfile.mkdtemp(prefix="reward_gt_recalc_"))
+    try:
+        suffix = gt_path.suffix if gt_path.suffix else ".xlsx"
+        temp_gt_path = tmp_dir / f"target{suffix}"
+        shutil.copyfile(gt_path, temp_gt_path)
+        recalc_fn(temp_gt_path)
+        yield temp_gt_path
+    finally:
+        delays_s = (0.0, 0.1, 0.5) if os.name == "nt" else (0.0,)
+        for delay_s in delays_s:
+            if delay_s:
+                time.sleep(delay_s)
+            try:
+                shutil.rmtree(tmp_dir)
+                break
+            except FileNotFoundError:
+                break
+            except OSError:
+                continue
 
 
 def _estimate_answer_position_cells(answer_position: str) -> int | None:
@@ -553,19 +659,57 @@ def _prepare_ground_truth(gt_path: Path, answer_position: str) -> _GroundTruthCa
                 logger.warning(f"[eval] wb_gt.close failed: {type(exc).__name__}: {exc}")
 
 
-def _get_or_prepare_ground_truth(gt_path: Path, answer_position: str) -> _GroundTruthCacheEntry:
+def _get_or_prepare_ground_truth(
+    gt_path: Path,
+    answer_position: str,
+    *,
+    volatility: str = _VOLATILE_NONE,
+    recalc_fn: Callable[[Path], None] | None = None,
+    eval_date: str | None = None,
+) -> _GroundTruthCacheEntry:
+    if volatility == _VOLATILE_NOW and recalc_fn is not None:
+        with _recalculated_gt_copy(gt_path, recalc_fn) as temp_gt:
+            return _prepare_ground_truth(temp_gt, answer_position)
+
+    use_today_recalc = volatility == _VOLATILE_TODAY and recalc_fn is not None
+    active_date = (eval_date or _current_local_date_iso()) if use_today_recalc else ""
     try:
-        cache_key = _ground_truth_cache_key(gt_path, answer_position)
+        base_key = _ground_truth_cache_key(gt_path, answer_position)
     except OSError as exc:
         logger.warning(f"[eval] Failed to stat ground truth workbook ({gt_path}): {type(exc).__name__}: {exc}")
         return _GroundTruthCacheEntry(
             prepared=None,
             error="Failed to stat ground truth workbook",
         )
+    cache_key: tuple[object, ...] = (*base_key, active_date) if active_date else base_key
+
+    if use_today_recalc:
+        assert recalc_fn is not None
+
+        def _compute_today_gt() -> _GroundTruthCacheEntry:
+            start_date = _current_local_date_iso()
+            with _recalculated_gt_copy(gt_path, recalc_fn) as temp_gt:
+                entry = _prepare_ground_truth(temp_gt, answer_position)
+            end_date = _current_local_date_iso()
+            if start_date != active_date or end_date != active_date:
+                return _GroundTruthCacheEntry(
+                    prepared=entry.prepared,
+                    error=entry.error,
+                    prepared_cell_count=entry.prepared_cell_count,
+                    cacheable=False,
+                )
+            return entry
+
+        return _GT_LRU_CACHE.get_or_compute(
+            cache_key,
+            _compute_today_gt,
+            should_cache=lambda entry: entry.error is None and entry.cacheable,
+        )
+
     return _GT_LRU_CACHE.get_or_compute(
         cache_key,
         lambda: _prepare_ground_truth(gt_path, answer_position),
-        should_cache=lambda entry: entry.error is None,
+        should_cache=lambda entry: entry.error is None and entry.cacheable,
     )
 
 
@@ -1336,6 +1480,8 @@ def compare_workbooks(
     answer_position: str,
     *,
     eval_mode: str | None = None,
+    recalc_fn: Callable[[Path], None] | None = None,
+    eval_date: str | None = None,
 ):
     resolved_mode = _get_eval_mode() if eval_mode is None else _normalize_eval_mode(eval_mode)
     gt_path = Path(gt_file)
@@ -1348,9 +1494,23 @@ def compare_workbooks(
         logger.warning(f"[eval] Processed file does not exist: {proc_path}")
         return False, "Your processed file does not exist"
 
+    volatility = (
+        _detect_gt_datetime_volatility(gt_path)
+        if recalc_fn is not None and _recalc_volatile_gt()
+        else _VOLATILE_NONE
+    )
+
     estimated_cells = _estimate_answer_position_cells(answer_position)
     max_prepared_cells = _get_gt_prepared_max_cells()
     if estimated_cells is not None and estimated_cells > max_prepared_cells:
+        if volatility and recalc_fn is not None:
+            with _recalculated_gt_copy(gt_path, recalc_fn) as temp_gt:
+                return _compare_workbooks_streaming(
+                    temp_gt,
+                    proc_path,
+                    answer_position,
+                    eval_mode=resolved_mode,
+                )
         return _compare_workbooks_streaming(
             gt_path,
             proc_path,
@@ -1358,7 +1518,13 @@ def compare_workbooks(
             eval_mode=resolved_mode,
         )
 
-    gt_cache_entry = _get_or_prepare_ground_truth(gt_path, answer_position)
+    gt_cache_entry = _get_or_prepare_ground_truth(
+        gt_path,
+        answer_position,
+        volatility=volatility,
+        recalc_fn=recalc_fn,
+        eval_date=eval_date,
+    )
     if gt_cache_entry.error is not None:
         return False, gt_cache_entry.error
     if gt_cache_entry.prepared is None:
@@ -1414,7 +1580,16 @@ def compute_reward(
     answer_position: str,
     *,
     eval_mode: str | None = None,
+    recalc_fn: Callable[[Path], None] | None = None,
+    eval_date: str | None = None,
 ) -> tuple[float, str]:
-    ok, msg = compare_workbooks(gt_file, proc_file, answer_position, eval_mode=eval_mode)
+    ok, msg = compare_workbooks(
+        gt_file,
+        proc_file,
+        answer_position,
+        eval_mode=eval_mode,
+        recalc_fn=recalc_fn,
+        eval_date=eval_date,
+    )
     reward = 1.0 if ok else 0.0
     return reward, msg

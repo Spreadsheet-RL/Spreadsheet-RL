@@ -227,6 +227,7 @@ export SPREADSHEET_RL_WORKSPACES_DIR='/shared/spreadsheet_rl_workspaces/${SLURM_
 - `SPREADSHEET_RL_REWARD_MAX_CONCURRENT`: cap on concurrent reward requests.
 - `SPREADSHEET_RL_RECALC_URL`: recalculation endpoint used by spreadsheet tools.
 - `REWARD_API_EVAL_MODE`: reward service evaluation criterion (`three_check` by default for values + formula presence + RGB fill/font colors; `values_only` for values-only SpreadsheetBench evaluation).
+- `REWARD_API_RECALC_VOLATILE_GT`: recalculate an isolated temporary copy of reference `target.xlsx` workbooks containing `TODAY()`/`NOW()` formulas in Excel before grading (`1` by default, cached per local calendar date for `TODAY()` without modifying `target.xlsx` on disk; set `0` for static cached values).
 - `TOOL_CONFIG_PATH`: tool configuration YAML override (`configs/tool/spreadsheet_tools.yaml`, `configs/tool/spreadsheet_tools_full.yaml`, or `configs/tool/minimal_tools.yaml`).
 - `SEED`: optional integer seed override applied to `data.seed`, `actor_rollout_ref.actor.data_loader_seed`, `actor_rollout_ref.{actor,ref}.fsdp_config.{seed,full_determinism}`, and `actor_rollout_ref.rollout.seed` in the training launcher scripts.
 - `SPREADSHEET_RL_HF_REPO_ID`: Hugging Face dataset repo id for the Slurm launcher (defaults to `Spreadsheet-RL/Spreadsheet-RL-Verified`; set `Spreadsheet-RL/Spreadsheet-RL` for the original release).
