@@ -46,7 +46,7 @@ The email gate only checks whether the typed address is listed; it does not prov
 
 ## Install and prepare data
 
-Prerequisites are Node.js, npm, Python 3, and the Spreadsheet-RL workbook archive from the `Spreadsheet-RL/Spreadsheet-RL` Hugging Face dataset repository.
+Prerequisites are Node.js, npm, Python 3, and the Spreadsheet-RL workbook archive (`spreadsheets.zip`). Reproducing the exact 200-task manifest tracked in `seed/manifest.json` requires `spreadsheets.zip` from `Spreadsheet-RL/Spreadsheet-RL` (14 of the 100 audited training tasks were excluded during `Spreadsheet-RL/Spreadsheet-RL-Verified` PII screening); `Spreadsheet-RL/Spreadsheet-RL-Verified` can be used when sampling a fresh audit pool over PII-screened tasks.
 
 By default, the generator reads `../data/spreadsheets.zip` relative to this directory:
 
